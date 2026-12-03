@@ -263,3 +263,17 @@ test("按来源限额仍然生效，超出的条目折叠而不是无限铺开",
   assert.ok(!text.includes("流程 34"), "单来源超过 30 条要折叠");
   assert.match(flatten(buildBriefCard(envelope)), /…等共 35 条/);
 });
+
+test("collaboration result renders a reasoning panel from plain thinking text", () => {
+  const card = buildCompleteCard({
+    text: "任务已完成。",
+    reasoningText: "The user asked for afternoon tea recommendations.",
+    reasoningEnabled: true,
+    reasoningExpanded: false,
+    showToolUse: false,
+  });
+  const panel = card.body.elements.find((element) => element.tag === "collapsible_panel");
+  assert.ok(panel, "thinking_text should produce a collapsible reasoning panel");
+  assert.match(flatten(panel), /afternoon tea recommendations/);
+  assert.match(flatten(panel), /思考/);
+});

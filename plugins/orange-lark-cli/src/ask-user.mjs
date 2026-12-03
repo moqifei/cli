@@ -305,7 +305,40 @@ export async function handleCardActionEvent(event, { account, runtime, log }) {
   const eventId = String(event.event_id ?? "");
   if (eventId && handledEvents.has(eventId)) return { handled: true, note: "duplicate" };
 
+  // Collaboration approval buttons use the same CardKit action stream as
+  // ask-user forms. Feed the decision back as a synthetic inbound so Orange's
+  // existing `处理审批 <id> 批准|拒绝` command path (and its authorization)
+  // remains the single source of truth.
   const actionName = String(event.action_name ?? "");
+  const actionValue = parseFormValue(event.action_value);
+  const approvalPrefix = ["approve_collaboration_", "reject_collaboration_", "orange_collaboration_approve_", "orange_collaboration_reject_"]
+    .find((prefix) => actionName.startsWith(prefix));
+  const fromName = approvalPrefix?.includes("reject") ? "reject_collaboration" : approvalPrefix ? "approve_collaboration" : "";
+  const approvalAction = String(actionValue?.action ?? fromName);
+  if (approvalAction === "approve_collaboration" || approvalAction === "reject_collaboration") {
+    const approvalId = String(actionValue?.approval_id ?? (approvalPrefix ? actionName.slice(approvalPrefix.length) : ""));
+    if (!approvalId) return { handled: true, note: "missing approval id" };
+    if (eventId) {
+      handledEvents.add(eventId);
+      setTimeout(() => handledEvents.delete(eventId), 10 * 60_000).unref?.();
+    }
+    const text = `处理审批 ${approvalId} ${approvalAction === "approve_collaboration" ? "批准" : "拒绝"}`;
+    try {
+      await runtime.dispatchSyntheticUserMessage({
+        text,
+        chatId: String(event.chat_id ?? ""),
+        senderId: String(event.operator_id ?? ""),
+        messageId: String(event.message_id ?? event.event_id ?? `approval-${approvalId}`),
+        chatType: event.chat_type === "p2p" ? "direct" : "group",
+        idSuffix: `:collaboration-approval:${approvalId}`,
+      });
+      return { handled: true, note: `collaboration approval ${approvalAction} injected` };
+    } catch (error) {
+      log?.error?.(`collaboration approval injection failed: ${error?.message ?? error}`);
+      return { handled: true, note: "approval injection failed" };
+    }
+  }
+
   const form = parseFormValue(event.form_value);
   // Ignore stray clicks on standalone selects/inputs; only the submit button
   // (form_value populated) closes a question.

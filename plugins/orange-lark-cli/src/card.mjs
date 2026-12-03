@@ -435,6 +435,16 @@ export function buildCollaborationApprovalCard(approval, state = "pending") {
     { tag: "markdown", content: `**参数摘要**：\n\`\`\`json\n${String(approval.arguments ?? "{}").slice(0, 1800)}\n\`\`\`` },
     { tag: "markdown", content: `有效期至：${new Date(Number(approval.expires_at_ms) || Date.now()).toLocaleString("zh-CN")}` },
   ];
+  if (state === "pending") {
+    elements.push({ tag: "hr" });
+    elements.push({
+      tag: "column_set",
+      columns: [
+        { tag: "column", width: "weighted", weight: 1, elements: [{ tag: "button", name: `orange_collaboration_approve_${approval.approval_id}`, value: { action: "approve_collaboration", approval_id: approval.approval_id }, text: { tag: "plain_text", content: "批准一次" }, type: "primary" }] },
+        { tag: "column", width: "weighted", weight: 1, elements: [{ tag: "button", name: `orange_collaboration_reject_${approval.approval_id}`, value: { action: "reject_collaboration", approval_id: approval.approval_id }, text: { tag: "plain_text", content: "拒绝" }, type: "default" }] },
+      ],
+    });
+  }
   return {
     schema: "2.0",
     config: { wide_screen_mode: true, update_multi: true },

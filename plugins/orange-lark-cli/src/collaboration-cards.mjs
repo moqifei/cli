@@ -1,11 +1,83 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
-import { updateCard } from "./cardkit.mjs";
+import { createCard as createCardEntity, updateCard } from "./cardkit.mjs";
 import { buildCollaborationApprovalCard } from "./card.mjs";
+import { sendCard, sendTextChunked } from "./outbound.mjs";
 
 const writes = new Map();
 const TERMINAL_STATES = new Set(["approved", "denied", "expired", "interrupted", "cancelled"]);
+
+/** Remember a newly created card so terminal updates can find it later. */
+export async function rememberCollaborationApproval(account, approvalId, value) {
+  if (!approvalId || !value?.cardId) return;
+  return serializeWrite(account, async () => {
+    const store = await readStore(account);
+    store[`approval:${approvalId}`] = {
+      ...value,
+      state: "pending",
+      sequence: 1,
+      updatedAt: Date.now(),
+    };
+    await writeStore(account, store);
+  });
+}
+
+/**
+ * Build, register and send the initial interactive approval card.
+ * `deps` is injectable so the flow can be unit tested without a CLI binary.
+ */
+export async function startCollaborationApproval(account, approval, params, { log, deps = {} } = {}) {
+  const approvalId = String(approval?.approval_id ?? "");
+  const create = deps.createCardEntity ?? createCardEntity;
+  const send = deps.sendCard ?? sendCard;
+  const sendText = deps.sendTextChunked ?? sendTextChunked;
+  const card = buildCollaborationApprovalCard(approval);
+  const argumentsText =
+    typeof approval?.arguments === "string"
+      ? approval.arguments
+      : JSON.stringify(approval?.arguments ?? {});
+  try {
+    const cardId = await create(account, card, { log });
+    await rememberCollaborationApproval(account, approvalId, {
+      cardId,
+      approval: { ...approval, arguments: argumentsText },
+    });
+    const sent = await send({
+      cliPath: account.cliPath,
+      configDir: account.configDir,
+      cwd: account.scratchDir,
+      identity: account.identity,
+      to: params?.to,
+      content: { type: "card", data: { card_id: cardId } },
+      replyToMessageId: approval?.reply_to_message_id,
+      replyInThread: account.replyInThread,
+      timeoutMs: account.sendTimeoutMs,
+      env: account.env,
+      idempotencyKey: `approval-${approvalId}`,
+      log,
+    });
+    return { messageId: sent?.messageId };
+  } catch (error) {
+    log?.warn?.(`collaboration approval card failed: ${error?.message ?? error}`);
+    const text =
+      `需要群内授权后才能继续执行：${String(approval?.tool_name ?? "操作")}` +
+      `（任务 ${String(approval?.task_id ?? "未知")}）。审批卡片发送失败；` +
+      `可回复“处理审批 ${approvalId} 批准”或“处理审批 ${approvalId} 拒绝”。`;
+    const ids = await sendText({
+      cliPath: account.cliPath,
+      configDir: account.configDir,
+      cwd: account.scratchDir,
+      identity: account.identity,
+      to: params?.to,
+      text,
+      timeoutMs: account.sendTimeoutMs,
+      env: account.env,
+      log,
+    });
+    return { messageId: ids?.[0] };
+  }
+}
 
 function storePath(account) {
   return join(account.configDir, "orange-lark-cli", "collaboration-cards.json");
@@ -40,7 +112,7 @@ async function writeStore(account, store) {
 }
 
 /** Update an existing approval card. Repeated terminal controls are idempotent. */
-export async function updateCollaborationApproval(account, approvalId, state, { log } = {}) {
+export async function updateCollaborationApproval(account, approvalId, state, { log, deps = {} } = {}) {
   if (!approvalId || !TERMINAL_STATES.has(state)) {
     throw new Error(`invalid collaboration approval update (${approvalId || "missing id"}, ${state || "missing state"})`);
   }
@@ -59,7 +131,7 @@ export async function updateCollaborationApproval(account, approvalId, state, { 
     store[key] = { ...approval, pendingState: state, sequence, updatedAt: Date.now() };
     await writeStore(account, store);
     try {
-      await updateCard(
+      await (deps.updateCard ?? updateCard)(
         account,
         approval.cardId,
         buildCollaborationApprovalCard(approval.approval ?? approval, state),

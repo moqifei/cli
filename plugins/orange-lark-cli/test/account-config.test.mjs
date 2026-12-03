@@ -55,6 +55,28 @@ test("channel accounts seed lark-cli config with a file-backed secret", () => {
   });
 });
 
+test("warmup defaults on and can be disabled globally or per account", () => {
+  withOrangeHome(() => {
+    const [defaultAccount] = normalizeAccounts({});
+    assert.equal(defaultAccount.warmup, true);
+
+    const [globalOff] = normalizeAccounts({ warmup: false });
+    assert.equal(globalOff.warmup, false);
+
+    const [channelOff] = normalizeAccounts({}, null, { warmup: false });
+    assert.equal(channelOff.warmup, false, "channels.feishu.warmup should also disable warmup");
+
+    const [pluginWins] = normalizeAccounts({ warmup: true }, null, { warmup: false });
+    assert.equal(pluginWins.warmup, true, "plugin-level warmup wins over channel config");
+
+    const [accountOff] = normalizeAccounts({
+      warmup: true,
+      accounts: { work: { warmup: false } },
+    });
+    assert.equal(accountOff.warmup, false, "account-level warmup overrides plugin default");
+  });
+});
+
 test("an existing lark-cli config is never overwritten", () => {
   withOrangeHome((home) => {
     const dir = path.join(home, "data", "lark-cli", "work");

@@ -131,6 +131,7 @@ plugins:
 | `env` | - | 透传给 CLI 子进程的额外环境变量（测试桩等；代理请用 `proxy`） |
 | `render_mode` | `text` | `card` 启用 CardKit 流式卡片 |
 | `streaming` | `false` | 与 `render_mode: card` 一起开启流式 |
+| `warmup` | `true` | dispatch 开始就建首帧卡；k8s 协作任务建议设 `false`，避免 shim 预热早于 `stream_end` 到达时产生空卡。账号级可覆盖 |
 | `reasoning.enabled` / `.expanded` | `true` / `false` | 思考面板是否展示、默认是否展开 |
 | `card.show_tool_use` | `true` | 工具执行折叠面板 |
 | `card.loading_icon_img_key` | - | 生成中的转圈图标（租户自传的 `img_v3_...`；默认不发） |
@@ -141,7 +142,7 @@ plugins:
 
 `render_mode: card` 时一轮一张卡，生命周期与 `openclaw-lark/src/card` 一致：
 
-1. **首帧**：dispatch 一开始就建卡发出去 —— 只有一个空的流式锚点，不渲染任何占位面板。模型迟迟不吐字时用户也立刻有反馈；一轮什么都没产出时也不会一条消息都不弹。
+1. **首帧**：默认（`warmup: true`）dispatch 一开始就建卡发出去 —— 只有一个空的流式锚点，不渲染任何占位面板。模型迟迟不吐字时用户也立刻有反馈；一轮什么都没产出时也不会一条消息都不弹。把它设成 `false` 后只在真正有 delta / 终帧时才建卡，适合协作任务等“普通流会主动结束、但预热卡可能先发出去”的场景。
 2. **中间帧**：工具调用变成可折叠面板（`🛠️ 工具执行 · N 步 (1.2s)`，每步带图标与 Running/Succeeded 状态色）；**没有工具步骤时完全不渲染工具面板**（旧插件那块「等待工具执行」空壳已去掉）。思考面板 `💭 思考中...` 一旦出现就一直保留，回答开始输出后也不撤回。
 3. **终帧**：工具面板折叠，思考标题变成 `💭 思考了 3.2s` 并保持可见；正文经 markdown 适配（H1→H4、表格/代码块留白、剥离非 `img_` 图片）；可选 footer（`已完成 · 耗时 4.1s`）；关掉 streaming 动画。
 

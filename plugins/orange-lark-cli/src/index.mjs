@@ -55,7 +55,7 @@ import {
   resolveProxyConfig,
 } from "./proxy.mjs";
 import { buildBriefCard } from "./brief-card.mjs";
-import { updateCollaborationApproval } from "./collaboration-cards.mjs";
+import { startCollaborationApproval, updateCollaborationApproval } from "./collaboration-cards.mjs";
 import { buildCompleteCard, splitReasoningText } from "./card.mjs";
 import { looksLikeEnvelope, renderDeltaForUser } from "./render.mjs";
 import { prefetchInboundIdentity, registerHttpTokenInjector } from "./http-token-injector.mjs";
@@ -286,6 +286,11 @@ export function normalizeAccounts(
     // Rendering: "card" enables CardKit streaming; anything else is plain text.
     renderMode: asString(cfg.render_mode ?? cfg.renderMode ?? chan.renderMode, "text"),
     streaming: Boolean(cfg.streaming ?? chan.streaming ?? false),
+    // 首帧预热卡：默认开启，k8s 协作任务可关掉，避免 shim 早应答竞态产生空卡。
+    // 同时接受 channels.feishu.warmup，便于插件级 config 未被透传时仍生效。
+    warmup: cfg.warmup === undefined
+      ? (chan.warmup === undefined ? true : Boolean(chan.warmup))
+      : Boolean(cfg.warmup),
     reasoning: cfg.reasoning ?? chan.reasoning ?? { enabled: false, expanded: false },
     replyMode: chan.replyMode ?? cfg.replyMode ?? {},
     // Mirrors `channels.feishu.requireMention`: without a mention the host skips
@@ -378,6 +383,7 @@ export function normalizeAccounts(
         botOpenId: asString(accountCfg.bot_open_id, defaults.botOpenId),
         renderMode: asString(accountCfg.render_mode ?? accountCfg.renderMode, defaults.renderMode),
         streaming: accountCfg.streaming === undefined ? defaults.streaming : Boolean(accountCfg.streaming),
+        warmup: accountCfg.warmup === undefined ? defaults.warmup : Boolean(accountCfg.warmup),
         reasoning: accountCfg.reasoning ?? defaults.reasoning,
         authScopeMode: asString(
           accountCfg.auth_scope_mode ?? accountCfg.authScopeMode,
@@ -817,8 +823,11 @@ class AccountRuntime {
     const dispatchOptions = stream
       ? {
           ...replyOptions,
-          // 立刻建卡并发出去（回复用户那条消息），不等第一个 token。
+          // 默认立刻建卡（回复用户那条消息），不等第一个 token。
+          // k8s 协作任务把 warmup 关掉：shim 的 150ms 预热早于 stream_end
+          // 到达时，会先发一张空白卡；关掉后只在真正有 delta / 终帧时建卡。
           onReplyStart: async () => {
+            if (this.account.warmup === false) return;
             await stream.ensureStarted();
           },
           onStreamEnd: () => stream.suppressWarmup(),
@@ -1336,19 +1345,26 @@ export function createChannelPlugin({ api, pluginConfig, logger, resolveAccounts
             throw new Error("orange-lark-cli: collaboration result requires text, task id, and source message id");
           }
           const thinkingText = String(collaborationResult.thinking_text ?? "").trim();
+          const card = buildCompleteCard({
+            text,
+            reasoningText: thinkingText,
+            reasoningEnabled: Boolean(thinkingText),
+            reasoningExpanded: false,
+            showToolUse: false,
+          });
+          log?.info?.(
+            `collaboration result: task=${taskId} thinking_chars=${thinkingText.length} ` +
+              `card_elements=${card.body.elements.length} reasoning_panel=${card.body.elements.some(
+                (element) => element.tag === "collapsible_panel",
+              )}`,
+          );
           const { messageId } = await sendCard({
             cliPath: account.cliPath,
             configDir: account.configDir,
             cwd: account.scratchDir,
             identity: account.identity,
             to: params?.to,
-            card: buildCompleteCard({
-              text,
-              reasoningText: thinkingText,
-              reasoningEnabled: Boolean(thinkingText),
-              reasoningExpanded: false,
-              showToolUse: false,
-            }),
+            card,
             replyToMessageId,
             replyInThread: account.replyInThread,
             timeoutMs: account.sendTimeoutMs,
@@ -1392,6 +1408,11 @@ export function createChannelPlugin({ api, pluginConfig, logger, resolveAccounts
             throw new Error(`orange-lark-cli: no matching approval card or conflicting terminal state (${approvalId}, ${state})`);
           }
           return { messageId: `approval-update-${approvalId}` };
+        }
+
+        const approval = params?.blocks?.orange_collaboration_approval;
+        if (approval && typeof approval === "object") {
+          return await startCollaborationApproval(account, approval, params, { log });
         }
 
         // 多来源简报：Rust 侧把原始 delta 信封放进 blocks 带过来，用它构造
