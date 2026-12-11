@@ -351,3 +351,73 @@ test("同一用户切换机器人不会复用另一个账号的缓存身份", as
   assert.equal(result.payload.params.headers.username, "from-b", "必须使用当前机器人账号解析出的身份");
   assert.ok(calls[0].includes("--as bot"));
 });
+
+test("协作 worker 使用 origin_user_id 解析身份并注入 X-User-Id", async () => {
+  const lookups = [];
+  const REAL = "ou_realrequester";
+  const { handler } = mount({
+    runCli: async ({ args }) => {
+      lookups.push(args.join(" "));
+      // 只要查的是合成 id 就失败，确保注入器不会拿 collaboration-task:* 查用户。
+      if (String(args).includes("collaboration-task:")) return { ok: false, data: null };
+      if (args[1] === "+get-user") {
+        return { ok: true, data: { user: { name: "发起人", enterprise_email: "requester@corp.com" } } };
+      }
+      return { ok: true, data: {} };
+    },
+    fetchImpl: okToken(),
+  });
+
+  const result = await handler(payload({
+    user_id: "collaboration-task:task-1",
+    origin_user_id: REAL,
+  }));
+
+  assert.equal(result.action, "modify");
+  assert.equal(result.payload.params.headers.username, "requester");
+  assert.equal(result.payload.params.headers["X-User-Id"], REAL);
+  assert.equal(result.payload.params.headers.token, "tok-123");
+  assert.ok(
+    lookups.every((call) => !call.includes("collaboration-task:")),
+    "must never resolve identity with the synthetic worker id"
+  );
+});
+
+test("协作 worker 缺少有效 origin_user_id 时阻断受保护的网关请求", async () => {
+  let lookupCalled = false;
+  const { handler } = mount({
+    runCli: async () => {
+      lookupCalled = true;
+      return { ok: true, data: {} };
+    },
+    fetchImpl: okToken(),
+  });
+
+  const result = await handler(payload({
+    user_id: "collaboration-task:task-2",
+    // origin_user_id 缺失或非法
+    origin_user_id: "not-an-open-id",
+  }));
+
+  assert.equal(result.action, "block");
+  assert.match(result.reason, /origin_user_id/);
+  assert.equal(lookupCalled, false, "must not look up a synthetic collaboration id");
+});
+
+test("普通会话仍用 user_id，缺省 origin_user_id 不受影响", async () => {
+  const { handler } = mount({
+    runCli: async ({ args }) => {
+      if (args[1] === "+get-user") {
+        return { ok: true, data: { user: { name: "普通用户", enterprise_email: "plain@corp.com" } } };
+      }
+      return { ok: true, data: {} };
+    },
+    fetchImpl: okToken(),
+  });
+
+  const plainId = "ou_plainuser";
+  const result = await handler(payload({ user_id: plainId }));
+  assert.equal(result.action, "modify");
+  assert.equal(result.payload.params.headers.username, "plain");
+  assert.equal(result.payload.params.headers["X-User-Id"], plainId);
+});

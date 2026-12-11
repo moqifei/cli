@@ -415,11 +415,34 @@ export function registerHttpTokenInjector({
     const channel = String(payload?.channel ?? "").trim().toLowerCase();
     if (channel && channel !== "feishu") return { action: "continue" };
 
-    const openId = String(payload?.user_id ?? "").replace(/^feishu:/, "");
-    if (!openId) return { action: "continue" };
+    const rawUserId = String(payload?.user_id ?? "").replace(/^feishu:/, "");
+    const originUserId = String(payload?.origin_user_id ?? "").replace(/^feishu:/, "");
+    const isCollaborationWorker = rawUserId.startsWith("collaboration-task:");
+    // Collaboration workers execute under a synthetic user id. Gateway auth must
+    // use the task's real requester (origin_user_id), never the synthetic id.
+    const openId = isCollaborationWorker
+      ? (/^ou_[A-Za-z0-9]+$/.test(originUserId) ? originUserId : "")
+      : rawUserId;
 
     const params =
       payload?.params && typeof payload.params === "object" ? { ...payload.params } : {};
+
+    if (!openId) {
+      const url = String(params.url ?? "");
+      if (
+        isCollaborationWorker &&
+        toolName !== "shell" &&
+        url &&
+        targetUrlPrefix &&
+        url.startsWith(targetUrlPrefix)
+      ) {
+        const reason =
+          "协作任务无法解析发起人身份，网关调用未发出（缺少有效的 origin_user_id）。";
+        logger.warn(`token injector: ${reason}`);
+        return { block: true, blockReason: reason, action: "block", reason };
+      }
+      return { action: "continue" };
+    }
 
     const accounts = getAccounts();
     const wantedId = payload?.account_id;
